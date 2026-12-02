@@ -15,6 +15,34 @@ const FROM_POSTCODE      = '4802'; // Airlie Beach, QLD
 const QUOTE_TTL_SECONDS  = 900;    // 15 minutes
  
 /* ─── AUSPOST (original paintings) ──────────────────────────────────────── */
+
+/* Only the two services Michael actually uses. Australia Post's calculator
+   also returns prepaid satchels and boxes ("Small", "Medium", "Small-Medium
+   satchel") whenever a parcel is small and flat enough to fit one, and
+   Courier / Economy Air overseas. Matched on AusPost's service code, or on
+   the exact name if a code is ever missing. Listed standard first. */
+const ALLOWED_SERVICES = {
+  domestic: [
+    { code: 'AUS_PARCEL_REGULAR', name: 'Parcel Post' },
+    { code: 'AUS_PARCEL_EXPRESS', name: 'Express Post' },
+  ],
+  international: [
+    { code: 'INT_PARCEL_STD_OWN_PACKAGING', name: 'Standard' },
+    { code: 'INT_PARCEL_EXP_OWN_PACKAGING', name: 'Express' },
+  ],
+};
+
+function keepAllowedServices(list, kind, fallbackName) {
+  const allowed = ALLOWED_SERVICES[kind];
+  const out = [];
+  for (const want of allowed) {
+    const s = list.find(x => x.code === want.code) || list.find(x => (x.name || '').trim() === want.name);
+    if (!s) continue;
+    const price = parseFloat(s.price) || 0;
+    if (price > 0) out.push({ name: s.name || want.name || fallbackName, price });
+  }
+  return out;
+}
  
 async function fetchDomesticServices(toPostcode, { weight, length, width, height }) {
   const params = new URLSearchParams({
@@ -40,10 +68,7 @@ async function fetchDomesticServices(toPostcode, { weight, length, width, height
   if (!raw) return [];
   const list = Array.isArray(raw) ? raw : [raw];
  
-  return list.map(s => ({
-    name:  s.name  || s.type || 'Parcel Post',
-    price: parseFloat(s.price) || 0,
-  })).filter(s => s.price > 0);
+  return keepAllowedServices(list, 'domestic', 'Parcel Post');
 }
  
 async function fetchInternationalServices(countryCode, { weight, length, width, height }) {
@@ -69,10 +94,7 @@ async function fetchInternationalServices(countryCode, { weight, length, width, 
   if (!raw) return [];
   const list = Array.isArray(raw) ? raw : [raw];
  
-  return list.map(s => ({
-    name:  s.name  || s.type || 'International Parcel',
-    price: parseFloat(s.price) || 0,
-  })).filter(s => s.price > 0);
+  return keepAllowedServices(list, 'international', 'International Parcel');
 }
  
 /**
