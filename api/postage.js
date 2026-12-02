@@ -99,8 +99,9 @@ async function fetchInternationalServices(countryCode, { weight, length, width, 
  
 /**
  * Computes combined AusPost postage for the non-Gelato items in the cart.
- * Identical logic to the pre-Gelato version of this file — one call per
- * parcel, intersection of common services, prices summed.
+ * One call per parcel, intersection of common services. Painting prices
+ * are summed; prints (isPrint) are charged once, at the biggest print's
+ * price, since they ship together.
  *
  * Returns { services: [...] } on success, or { message: '...' } if postage
  * could not be quoted for these items (never throws — the caller may still
@@ -172,12 +173,19 @@ async function quoteAusPost({ toPostcode, toCountry, items }) {
     };
   }
  
+  // Paintings each go in their own parcel, so their prices add up. Prints
+  // (items flagged isPrint) are packed and sent together, so they are
+  // charged once: at the price of the most expensive print parcel, i.e. the
+  // biggest print, for each service.
   const summedServices = [...commonNames].map(name => {
-    const total = perParcelResults.reduce((sum, services) => {
+    let paintingsTotal = 0, biggestPrint = 0;
+    perParcelResults.forEach((services, i) => {
       const match = services.find(s => s.name === name);
-      return sum + (match ? match.price : 0);
-    }, 0);
-    return { name, price: Math.round(total * 100) / 100 };
+      const price = match ? match.price : 0;
+      if (items[i].isPrint === true) biggestPrint = Math.max(biggestPrint, price);
+      else paintingsTotal += price;
+    });
+    return { name, price: Math.round((paintingsTotal + biggestPrint) * 100) / 100 };
   });
  
   return { services: summedServices };

@@ -2232,7 +2232,7 @@ function updatePostageSectionForCountry() {
  * unchanged from the original single-quote implementation so
  * calculatePostage() can call it alongside the Gelato render below.
  */
-function renderAusPostServices(data, resultEl, isIntl, countryName, postcode, itemCount) {
+function renderAusPostServices(data, resultEl, isIntl, countryName, postcode, itemCount, printCount = 0) {
   if (data.services && data.services.length > 0) {
     selectedPostage = null;
     const servicesWrap = document.createElement('div'); servicesWrap.className = 'postage-services';
@@ -2269,8 +2269,10 @@ function renderAusPostServices(data, resultEl, isIntl, countryName, postcode, it
           ? 'Any US import duties and clearance fees are prepaid by Michael when your order ships, so there is nothing extra to pay on delivery. Michael will confirm and dispatch once payment is received.'
           : 'International shipments may be subject to customs duties or import taxes charged by the destination country — these are the responsibility of the buyer and are not included in the price shown. Michael will confirm and dispatch once payment is received.')
       : (itemCount === 1
-          ? 'Selected postage will be added to your total. Michael will confirm and dispatch once payment is received.'
-          : 'Combined postage for all ' + itemCount + ' works. Each will be carefully packaged and dispatched separately once payment is received.');
+          ? (printCount > 1
+              ? 'Your prints are packed and sent together in one parcel, so you pay postage once. Michael will confirm and dispatch once payment is received.'
+              : 'Selected postage will be added to your total. Michael will confirm and dispatch once payment is received.')
+          : 'Combined postage for ' + itemCount + ' parcels' + (printCount > 1 ? ', with your prints packed together in one' : '') + '. Each parcel is carefully packaged and dispatched once payment is received.');
     servicesWrap.appendChild(disclaimer);
     resultEl.innerHTML = ''; resultEl.appendChild(servicesWrap);
   } else {
@@ -2417,10 +2419,16 @@ async function calculatePostage(opts) {
     }
   }
 
+  // Prints (Original Print listings) are packed and sent together, so
+  // postage.js charges them once, at the biggest print's price. Paintings
+  // each travel in their own parcel.
   const items = auspostItems.map(a => ({
     weight: a.shipping.weight, length: a.shipping.length,
     width:  a.shipping.width,  height: a.shipping.height,
+    isPrint: a.source === 'original-print',
   }));
+  const printCount  = items.filter(i => i.isPrint).length;
+  const parcelCount = items.length - printCount + (printCount > 0 ? 1 : 0);
 
   // ── Gelato: build gelatoItems + a recipient from the already-filled
   // checkout form fields (Part 6.2) — no new address fields needed.
@@ -2457,7 +2465,7 @@ async function calculatePostage(opts) {
   const mySeq = ++postageRequestSeq;
   trackEvent('shipping_calc');
   if (auspostItems.length > 0) {
-    const parcelWord = items.length === 1 ? 'parcel' : (items.length + ' parcels');
+    const parcelWord = parcelCount === 1 ? 'parcel' : (parcelCount + ' parcels');
     resultEl.innerHTML = '<p class="postage-loading">Fetching ' + (isIntl ? 'international ' : '') + 'rates from Australia Post for ' + parcelWord + '…</p>';
   } else {
     resultEl.innerHTML = '';
@@ -2483,7 +2491,7 @@ async function calculatePostage(opts) {
     if (mySeq !== postageRequestSeq) return;   // a newer request superseded this one
 
     if (auspostItems.length > 0) {
-      renderAusPostServices(data, resultEl, isIntl, countryName, postcode, items.length);
+      renderAusPostServices(data, resultEl, isIntl, countryName, postcode, parcelCount, printCount);
     }
     if (gelatoCartItems.length > 0) {
       renderGelatoServices(data, gelatoResultEl);
