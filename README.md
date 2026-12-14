@@ -81,6 +81,17 @@ out of the postage quote, and adds no postage to the charge for any destination.
 `create-payment.js` reads the flag from Redis, never from the browser. Packed dimensions are
 still required, so postage applies again as soon as the box is unticked.
 
+**Checkout and abandoned carts:** checkout has two steps. Step 1 (name, email, optional
+mailing-list tick) is saved straight away through `POST /api/track { action: 'checkout' }`
+(`api/_checkoutCapture.js`), and the address is saved as it's typed. The first save books an
+Upstash QStash callback 90 minutes later (`/api/track?abandon=<id>`, signature-checked); if the
+checkout wasn't paid or touched since, Michael is emailed the details. Needs `QSTASH_TOKEN`,
+`QSTASH_CURRENT_SIGNING_KEY` and `QSTASH_NEXT_SIGNING_KEY` (optional `QSTASH_URL`) in Vercel.
+
+**Analytics:** `nav.js` sends batched events with an anonymous visitor id (localStorage) and
+the visit's traffic source; `api/_analytics.js` stores them per Queensland day, per listing and
+per person (HyperLogLog), and the admin **Analytics** panel shows any date range.
+
 **Free shipping offer:** the admin bar's **Free shipping** button sets a site-wide offer
 (`api/_freeShipping.js`): a minimum cart total and/or number of items (either qualifies; both
 blank means every order), Australia-only or worldwide, and optional start/end dates on

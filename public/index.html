@@ -140,13 +140,13 @@
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300;1,400&family=DM+Mono:wght@300;400&display=swap" rel="stylesheet">
 
   <!-- ── STYLES ─────────────────────────────────────────────────────────── -->
-  <link rel="stylesheet" href="style.css?v=35">
+  <link rel="stylesheet" href="style.css?v=36">
 
   <!-- ── SQUARE + APP SCRIPTS ──────────────────────────────────────────── -->
   <script src="https://web.squarecdn.com/v1/square.js" defer></script>
   <script src="square-config.js?v=6" defer></script>
-  <script src="script.js?v=37" defer></script>
-  <script src="nav.js?v=4" defer></script>
+  <script src="script.js?v=38" defer></script>
+  <script src="nav.js?v=5" defer></script>
 
   <script>
     window.va = window.va || function () {
@@ -379,7 +379,7 @@
   <div class="analytics-overlay" id="analytics-overlay" role="dialog" aria-modal="true" aria-label="Analytics">
     <div class="analytics-box">
       <h2 class="analytics-title">Analytics</h2>
-      <p class="analytics-sub">How visitors move through the shop, from first click to confirmed purchase.</p>
+      <p class="analytics-sub">Who visits, where they came from, and how they move from seeing a listing to buying it.</p>
       <div id="analytics-body"></div>
       <button class="login-cancel" id="analytics-close-btn">Close</button>
     </div>
@@ -434,8 +434,14 @@
       </div>
       <div class="modal-body" id="checkout-body">
         <div class="order-summary" id="order-summary"></div>
+        <!--
+          STEP 1 — name and email first, saved straight away (track.js
+          action 'checkout', api/_checkoutCapture.js) so Michael hears about
+          checkouts that are never finished. Step 2 holds everything else.
+        -->
+        <div class="checkout-step" id="checkout-step-1">
         <div class="form-section">
-          <div class="form-section-title">Contact</div>
+          <div class="form-section-title">Your details</div>
           <div class="form-row">
             <div class="form-group">
               <label for="first-name">First name</label>
@@ -450,13 +456,25 @@
             <label for="email">Email</label>
             <input type="email" id="email" autocomplete="email" placeholder="jane@example.com">
           </div>
+          <div class="form-group-inline checkout-newsletter">
+            <input type="checkbox" id="checkout-newsletter">
+            <label for="checkout-newsletter" class="checkbox-label">Email me about new paintings and prints (optional)</label>
+          </div>
+          <p class="checkout-save-note">Your details are saved as you go, so Michael can help if your order isn't finished. See the <a href="/privacy" target="_blank" rel="noopener">privacy policy</a>.</p>
+          <p class="payment-error" id="checkout-step1-error" role="alert"></p>
+          <button type="button" class="pay-btn" id="checkout-continue-btn">Continue to shipping</button>
+        </div>
+        </div>
+
+        <!-- STEP 2 — shown after Continue. -->
+        <div class="checkout-step hidden" id="checkout-step-2">
+        <p class="checkout-details-line" id="checkout-details-line"></p>
+        <div class="form-section">
+          <div class="form-section-title">Shipping address</div>
           <div class="form-group">
             <label for="phone">Phone</label>
             <input type="tel" id="phone" autocomplete="tel" placeholder="+61 400 000 000">
           </div>
-        </div>
-        <div class="form-section">
-          <div class="form-section-title">Shipping address</div>
           <div class="form-group">
             <label for="address">Street address</label>
             <input type="text" id="address" autocomplete="street-address" placeholder="123 Main Street">
@@ -735,6 +753,7 @@
           </p>
           <p class="payment-error" id="payment-error" role="alert"></p>
           <button class="pay-btn" id="pay-btn">Complete Purchase</button>
+        </div>
         </div>
       </div>
       <div class="success-state" id="success-state" role="status">

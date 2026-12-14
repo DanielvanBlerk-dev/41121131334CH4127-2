@@ -6,6 +6,8 @@ import { checkBodySize } from './_bodyLimit.js';
 import { capFields } from './_sanitize.js';
 import { sendEmail, sendPurchaseNotification } from './_sendEmail.js';
 import { getRule, ruleQualifies } from './_freeShipping.js';
+import { markCheckoutPaid } from './_checkoutCapture.js';
+import { recordPurchase } from './_analytics.js';
  
 const redis = new Redis({
   url:   process.env.UPSTASH_REDIS_REST_URL,
@@ -39,6 +41,31 @@ function isValidPostcode(str, countryCode) {
   return /^[A-Za-z0-9\s\-]{2,12}$/.test(str);
 }
  
+/**
+ * Plain-English message for a refused card, by Square error code. Never
+ * passes Square's own text through, and falls back to the general message.
+ * Square in Australia takes Visa, Mastercard and American Express; Discover
+ * and some others are refused as CARD_NOT_SUPPORTED.
+ */
+function buyerPaymentMessage(code) {
+  switch (code) {
+    case 'CARD_NOT_SUPPORTED':
+      return "This card type isn't accepted. Please use Visa, Mastercard or American Express, or pay with Apple Pay or Google Pay.";
+    case 'CARD_DECLINED': case 'GENERIC_DECLINE': case 'CARD_DECLINED_VERIFICATION_REQUIRED': case 'TRANSACTION_LIMIT':
+      return 'Your card was declined by your bank. Please try another card, or contact your bank.';
+    case 'INSUFFICIENT_FUNDS':
+      return "Your card doesn't have enough funds for this purchase. Please try another card.";
+    case 'CVV_FAILURE':
+      return 'The security code (CVV) was not accepted. Please check it and try again.';
+    case 'INVALID_EXPIRATION': case 'EXPIRATION_FAILURE': case 'CARD_EXPIRED':
+      return 'Your card has expired or the expiry date is wrong. Please check it and try again.';
+    case 'ADDRESS_VERIFICATION_FAILURE':
+      return "Your card's billing postcode didn't match. Please check it and try again.";
+    default:
+      return 'Payment could not be processed. Please check your card details and try again.';
+  }
+}
+
 /**
  * Computes the expected total in cents from the live artwork list in Redis,
  * and reports which shipping "sources" are represented in the cart
@@ -316,6 +343,8 @@ export default async function handler(req, res) {
     items = [],
     postageQuoteId,   // legacy — single quote ID, kept for backwards compatibility
     postageQuoteIds,  // current — array of 1–2 quote IDs (AusPost and/or Gelato)
+    checkoutId,       // checkout capture record (_checkoutCapture.js), optional
+    visitorId,        // anonymous analytics id (_analytics.js), optional
   } = req.body || {};
  
   // Normalise the country code the client selected in its country dropdown.
@@ -511,7 +540,7 @@ export default async function handler(req, res) {
           amountCents:    expectedAmountCents,
         },
       });
-      return res.status(502).json({ success: false, error: 'Payment could not be processed. Please check your card details and try again.' });
+      return res.status(502).json({ success: false, error: buyerPaymentMessage(data.errors?.[0]?.code) });
     }
  
     // ── Payment succeeded ───────────────────────────────────────────────
@@ -589,11 +618,17 @@ export default async function handler(req, res) {
     await redis.lpush('order-index', orderId);
     await redis.ltrim('order-index', 0, 499);
 
+    // Close the saved checkout so no abandoned-cart email goes out for a
+    // completed order. Never throws, so it can't affect the payment.
+    if (checkoutId) await markCheckoutPaid(String(checkoutId), orderId);
+
     // Funnel analytics — final step ("purchase confirmed"). Server-side only,
     // after Square has actually taken the payment (see api/track.js). Never
     // allowed to affect the order if the counter write fails.
     try { await redis.hincrby('analytics:events', 'purchase_confirmed', 1); }
     catch (e) { console.warn('analytics counter failed:', e.message); }
+    // Per-listing purchase for the new analytics. recordPurchase never throws.
+    await recordPurchase(purchasedItems.map(a => a.id), visitorId);
  
     // ── Send purchase notification to admin ───────────────────────────────
     // AWAITED, not fire-and-forget. It was fire-and-forget originally (to

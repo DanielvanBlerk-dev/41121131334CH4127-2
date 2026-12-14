@@ -156,16 +156,50 @@ function usdSpan(aud) {
  * Events: listing_click, size_select, add_to_cart, shipping_calc, checkout_start
  * ('purchase_confirmed' is recorded server-side in create-payment.js).
  */
-function trackEvent(event) {
+/* Funnel events go to the shared tracker in nav.js (window.abartTrack),
+   which batches them with the visitor's anonymous id and traffic source.
+   idOrIds: the listing id, or a list of ids (a cart, or a multi-size card). */
+function trackEvent(event, idOrIds) {
   try {
     if (isAdmin) return;
-    fetch('/api/track', {
-      method:    'POST',
-      keepalive: true,
-      headers:   { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
-      body:      JSON.stringify({ event }),
-    }).catch(() => {});
+    if (typeof window.abartTrack === 'function') window.abartTrack(event, idOrIds);
   } catch { /* never let tracking break the page */ }
+}
+
+/* A listing counts as seen once per visit, when at least half its card has
+   been on screen for a second. A multi-size card counts for every size. */
+const LISTING_SEEN_KEY = 'abart_seen';
+let listingSeenObserver = null;
+const listingSeenTimers = new WeakMap();
+function seenCards() { try { return new Set(JSON.parse(sessionStorage.getItem(LISTING_SEEN_KEY) || '[]')); } catch { return new Set(); } }
+function observeListingViews() {
+  if (isAdmin || !('IntersectionObserver' in window)) return;
+  if (!listingSeenObserver) {
+    listingSeenObserver = new IntersectionObserver(entries => {
+      entries.forEach(entry => {
+        const card = entry.target;
+        if (entry.isIntersecting) {
+          if (listingSeenTimers.has(card)) return;
+          listingSeenTimers.set(card, setTimeout(() => {
+            listingSeenTimers.delete(card);
+            listingSeenObserver.unobserve(card);
+            const seen = seenCards();
+            if (seen.has(card.id)) return;
+            seen.add(card.id);
+            try { sessionStorage.setItem(LISTING_SEEN_KEY, JSON.stringify([...seen])); } catch {}
+            const ids = (card.dataset.ids || '').split(',').map(Number).filter(Number.isFinite);
+            if (ids.length) trackEvent('listing_view', ids);
+          }, 1000));
+        } else if (listingSeenTimers.has(card)) {
+          clearTimeout(listingSeenTimers.get(card)); listingSeenTimers.delete(card);
+        }
+      });
+    }, { threshold: 0.5 });
+  }
+  const seen = seenCards();
+  document.querySelectorAll('#gallery-grid .artwork-card').forEach(card => {
+    if (!seen.has(card.id)) listingSeenObserver.observe(card);
+  });
 }
 
 /* ─── API HELPERS ─────────────────────────────────────────────────────────── */
@@ -429,7 +463,7 @@ function renderCardContent(card, group) {
     imgWrap.innerHTML = art.svg;
   }
 
-  if (heroUrl) imgWrap.addEventListener('click', () => { trackEvent('listing_click'); openLightbox(art); });
+  if (heroUrl) imgWrap.addEventListener('click', () => { trackEvent('listing_click', art.id); openLightbox(art); });
 
   if (art.images && art.images.length > 1) {
     const badge = document.createElement('span');
@@ -490,7 +524,7 @@ function renderCardContent(card, group) {
       pill.className = 'size-pill' + (variant.id === art.id ? ' active' : '');
       pill.textContent = variant.variantLabel || 'Option';
       pill.addEventListener('click', () => {
-        trackEvent('size_select');
+        trackEvent('size_select', variant.id);
         activeVariantByGroup[variant.printGroupId] = variant.id;
         renderCardContent(card, group);
       });
@@ -662,6 +696,7 @@ function renderGallery() {
     renderCollectionsFilterBar(all);
     const shown = sortByOrder(filterByActiveCollection(all));
     populateGrid(el('gallery-grid'), groupArtworksByPrintGroup(shown));
+    observeListingViews();
   } catch (e) {
     console.error('renderGallery failed:', e);
   }
@@ -1515,7 +1550,7 @@ async function saveNewPainting() {
 function addToCart(id) {
   const art = artworks.find(a => a.id === id);
   if (!art || art.sold || art.oversized || inCart(id)) return;
-  trackEvent('add_to_cart');
+  trackEvent('add_to_cart', id);
   cart.push(art); updateCartUI(); renderGallery(); openCart();
 }
 function removeFromCart(id) {
@@ -1685,7 +1720,7 @@ function updateGelatoPostageVisibility() {
 }
 
 async function openCheckout() {
-  trackEvent('checkout_start');
+  trackEvent('checkout_start', cart.map(a => a.id));
   closeCart(); document.body.style.overflow = 'hidden';
   buildOrderSummary();
   el('checkout-modal').classList.add('open');
@@ -1694,7 +1729,88 @@ async function openCheckout() {
   updateGelatoPostageVisibility();
   updatePostageSectionForCountry();
   updateInAppPayHint();
-  if (!squareCard) await initSquare();
+  // Back within the same visit after finishing step 1 (and the page still
+  // has their details): go straight to step 2, and refresh the saved cart.
+  const resume = checkoutState().detailsDone && fieldVal('first-name') && validEmail(fieldVal('email'));
+  if (resume) scheduleAddressCapture();
+  await showCheckoutStep(resume ? 2 : 1);
+}
+
+/* ─── TWO-STEP CHECKOUT + ABANDONED-CART CAPTURE ──────────────────────────── */
+/* Step 1 asks for name and email only and saves them (POST /api/track
+   { action: 'checkout' }, api/_checkoutCapture.js); step 2 is the address,
+   postage and payment. The address is saved as it's typed. If payment never
+   happens, Michael is emailed 90 minutes after the last activity. The id and
+   step live in sessionStorage, so they last for this visit only. */
+const CHECKOUT_STATE_KEY = 'abart_checkout';
+
+function checkoutState() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(CHECKOUT_STATE_KEY) || 'null');
+    if (s && typeof s.id === 'string') return s;
+  } catch {}
+  const fresh = { id: (crypto.randomUUID ? crypto.randomUUID() : null), detailsDone: false };
+  saveCheckoutState(fresh);
+  return fresh;
+}
+function saveCheckoutState(s) { try { sessionStorage.setItem(CHECKOUT_STATE_KEY, JSON.stringify(s)); } catch {} }
+function clearCheckoutState() { try { sessionStorage.removeItem(CHECKOUT_STATE_KEY); } catch {} }
+
+/** Saves checkout fields; never blocks or interrupts the buyer. */
+function captureCheckout(fields) {
+  const id = checkoutState().id;
+  if (!id) return Promise.resolve();
+  return fetch('/api/track', {
+    method: 'POST', keepalive: true,
+    headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+    body: JSON.stringify({ action: 'checkout', checkoutId: id, items: cart.map(a => a.id), ...fields }),
+  }).catch(() => {});
+}
+
+async function showCheckoutStep(step) {
+  el('checkout-step-1').classList.toggle('hidden', step !== 1);
+  el('checkout-step-2').classList.toggle('hidden', step !== 2);
+  if (step === 2) {
+    const line = el('checkout-details-line');
+    line.textContent = [fieldVal('first-name'), fieldVal('last-name')].filter(Boolean).join(' ') + ' \u00B7 ' + fieldVal('email');
+    const change = document.createElement('button');
+    change.type = 'button'; change.textContent = 'Change';
+    change.addEventListener('click', () => showCheckoutStep(1));
+    line.appendChild(change);
+    // Square's card form is attached once step 2 is visible, so it sizes properly.
+    if (!squareCard) await initSquare();
+  }
+  const modal = document.querySelector('#checkout-modal .modal');
+  if (modal) modal.scrollTop = 0;
+}
+
+async function continueCheckout() {
+  const errEl = el('checkout-step1-error');
+  const first = fieldVal('first-name'), last = fieldVal('last-name'), email = fieldVal('email');
+  const problem = !first ? 'Please enter your first name.'
+    : (!email || !validEmail(email)) ? 'Please enter a valid email address.'
+    : [first, last, email].some(hasHtml) ? 'Please remove any < or > characters.'
+    : '';
+  if (problem) { errEl.textContent = problem; errEl.style.display = 'block'; return; }
+  errEl.style.display = 'none';
+
+  const state = checkoutState(); state.detailsDone = true; saveCheckoutState(state);
+  captureCheckout({ firstName: first, lastName: last, email, newsletter: el('checkout-newsletter').checked });
+  await showCheckoutStep(2);
+  const phone = el('phone'); if (phone) phone.focus({ preventScroll: true });
+}
+
+let addressCaptureTimer = null;
+function scheduleAddressCapture() {
+  if (!checkoutState().detailsDone) return;
+  clearTimeout(addressCaptureTimer);
+  addressCaptureTimer = setTimeout(() => {
+    captureCheckout({
+      firstName: fieldVal('first-name'), lastName: fieldVal('last-name'), email: fieldVal('email'),
+      phone: fieldVal('phone'), address: fieldVal('address'), city: fieldVal('city'),
+      state: fieldVal('state'), postcode: fieldVal('postcode'), country: getSelectedCountry().name,
+    });
+  }, 1500);
 }
 
 /* One grey line above the payment buttons, only inside Messenger / Facebook /
@@ -2044,44 +2160,177 @@ async function runBackfillThumbnails() {
 }
 
 /* ─── ANALYTICS PANEL (admin) ─────────────────────────────────────────────── */
-const FUNNEL_LABELS = [
-  ['listing_click',      'Listings clicked'],
-  ['size_select',        'Print size selections'],
-  ['add_to_cart',        'Added to selection'],
-  ['shipping_calc',      'Shipping calculated'],
-  ['checkout_start',     'Checkout entered'],
-  ['purchase_confirmed', 'Purchases confirmed'],
+/* ─── ANALYTICS DASHBOARD (admin) ─────────────────────────────────────────── */
+/* Reads GET /api/track?from=&to= (api/_analytics.js). "People" counts each
+   visitor once per step; "times" counts every occurrence. Steps are in the
+   order a buyer meets them. */
+const FUNNEL_STEPS = [
+  ['listing_view',   'Saw a listing'],
+  ['listing_click',  'Tapped a photo'],
+  ['size_select',    'Picked a size'],
+  ['add_to_cart',    'Added to cart'],
+  ['checkout_start', 'Started checkout'],
+  ['shipping_calc',  'Got a postage quote'],
+  ['purchase',       'Bought'],
 ];
+const LISTING_COLUMNS = [
+  ['listing_view', 'Seen'], ['listing_click', 'Taps'], ['size_select', 'Size'],
+  ['add_to_cart', 'Cart'], ['checkout_start', 'Checkout'], ['purchase', 'Bought'],
+];
+const SOURCE_LABELS = { facebook: 'Facebook / Messenger', instagram: 'Instagram', google: 'Google', other: 'Other websites', direct: 'Direct / typed in' };
+let analyticsRange = { preset: '30' };
+
+function qldToday() { return new Date(Date.now() + 10 * 3600 * 1000).toISOString().slice(0, 10); }
+function daysAgo(n) { return new Date(Date.now() + 10 * 3600 * 1000 - n * 86400000).toISOString().slice(0, 10); }
+function fmtDay(d) { return new Date(d + 'T00:00:00Z').toLocaleDateString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }); }
+
+function analyticsQuery() {
+  const r = analyticsRange;
+  if (r.preset === 'all') return '';
+  if (r.preset === 'custom') return '?from=' + r.from + '&to=' + r.to;
+  return '?from=' + daysAgo(Number(r.preset) - 1) + '&to=' + qldToday();
+}
+
+function renderAnalyticsControls(body) {
+  const bar = document.createElement('div'); bar.className = 'analytics-range';
+  [['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['all', 'All time'], ['custom', 'Custom']].forEach(([key, label]) => {
+    const b = document.createElement('button'); b.type = 'button'; b.textContent = label;
+    b.className = 'analytics-range-btn' + (analyticsRange.preset === key ? ' active' : '');
+    b.addEventListener('click', () => {
+      if (key === 'custom') analyticsRange = { preset: 'custom', from: analyticsRange.from || daysAgo(29), to: analyticsRange.to || qldToday() };
+      else analyticsRange = { preset: key };
+      openAnalyticsPanel();
+    });
+    bar.appendChild(b);
+  });
+  body.appendChild(bar);
+  if (analyticsRange.preset === 'custom') {
+    const row = document.createElement('div'); row.className = 'analytics-custom';
+    const from = document.createElement('input'); from.type = 'date'; from.value = analyticsRange.from; from.max = qldToday(); from.setAttribute('aria-label', 'From');
+    const to   = document.createElement('input'); to.type = 'date';   to.value = analyticsRange.to;     to.max = qldToday();   to.setAttribute('aria-label', 'To');
+    const go = document.createElement('button'); go.type = 'button'; go.className = 'analytics-range-btn'; go.textContent = 'Apply';
+    go.addEventListener('click', () => {
+      if (!from.value || !to.value || to.value < from.value) return;
+      analyticsRange = { preset: 'custom', from: from.value, to: to.value }; openAnalyticsPanel();
+    });
+    row.append(from, document.createTextNode(' to '), to, go);
+    body.appendChild(row);
+  }
+}
+
+function analyticsHeading(body, text) {
+  const h = document.createElement('p'); h.className = 'analytics-heading'; h.textContent = text; body.appendChild(h);
+}
 
 async function openAnalyticsPanel() {
   el('analytics-overlay').classList.add('open');
   const body = el('analytics-body');
-  body.innerHTML = '<p class="analytics-note">Loading…</p>';
+  body.innerHTML = '';
+  renderAnalyticsControls(body);
+  const loading = document.createElement('p'); loading.className = 'analytics-note'; loading.textContent = 'Loading…';
+  body.appendChild(loading);
   try {
-    const data   = await apiFetch('/api/track');
-    const totals = data.totals || {};
-    body.innerHTML = '';
-    FUNNEL_LABELS.forEach(([key, label], i) => {
-      const count = Number(totals[key]) || 0;
-      const prev  = i > 0 ? Number(totals[FUNNEL_LABELS[i - 1][0]]) || 0 : 0;
+    const data = await apiFetch('/api/track' + analyticsQuery());
+    const a = data.analytics || {};
+    loading.remove();
+
+    const span = document.createElement('p'); span.className = 'analytics-note analytics-span';
+    span.textContent = a.from ? fmtDay(a.from) + ' to ' + fmtDay(a.to) : 'No visits recorded yet.';
+    body.appendChild(span);
+
+    // Headline numbers
+    const stats = document.createElement('div'); stats.className = 'analytics-stats';
+    [['Visitors', a.visitors], ['Page views', a.pageViews], ['Bought', (a.events && a.events.purchase || {}).people]].forEach(([label, n]) => {
+      const box = document.createElement('div'); box.className = 'analytics-stat';
+      const num = document.createElement('span'); num.className = 'analytics-count'; num.textContent = (Number(n) || 0).toLocaleString();
+      const lab = document.createElement('span'); lab.className = 'analytics-label'; lab.textContent = label;
+      box.append(num, lab); stats.appendChild(box);
+    });
+    body.appendChild(stats);
+
+    // Funnel
+    analyticsHeading(body, 'Funnel (people, with total times)');
+    let prev = null;
+    FUNNEL_STEPS.forEach(([key, label], i) => {
+      const step = (a.events && a.events[key]) || { count: 0, people: 0 };
       const row = document.createElement('div'); row.className = 'analytics-row';
       const name = document.createElement('span'); name.className = 'analytics-label'; name.textContent = (i + 1) + '. ' + label;
-      const num  = document.createElement('span'); num.className = 'analytics-count'; num.textContent = count.toLocaleString();
-      row.appendChild(name); row.appendChild(num);
-      if (i > 0 && prev > 0) {
+      const num  = document.createElement('span'); num.className = 'analytics-count';
+      num.textContent = step.people.toLocaleString();
+      const times = document.createElement('span'); times.className = 'analytics-times'; times.textContent = step.count.toLocaleString() + ' times';
+      num.appendChild(times);
+      row.append(name, num);
+      if (prev !== null && prev > 0) {
         const pct = document.createElement('span'); pct.className = 'analytics-pct';
-        pct.textContent = Math.round((count / prev) * 100) + '% of previous step';
+        pct.textContent = Math.round((step.people / prev) * 100) + '% of the people in the step before';
         row.appendChild(pct);
       }
       body.appendChild(row);
+      prev = step.people;
     });
+
+    // Traffic sources
+    analyticsHeading(body, 'Where visitors came from');
+    const srcTable = document.createElement('table'); srcTable.className = 'analytics-table';
+    srcTable.innerHTML = '<thead><tr><th>Source</th><th>Visitors</th><th>Page views</th></tr></thead>';
+    const srcBody = document.createElement('tbody');
+    Object.entries(a.sources || {}).sort((x, y) => y[1].people - x[1].people).forEach(([key, v]) => {
+      const tr = document.createElement('tr');
+      [SOURCE_LABELS[key] || key, v.people.toLocaleString(), v.views.toLocaleString()].forEach(t => { const td = document.createElement('td'); td.textContent = t; tr.appendChild(td); });
+      srcBody.appendChild(tr);
+    });
+    srcTable.appendChild(srcBody); body.appendChild(srcTable);
+
+    // Per listing
+    analyticsHeading(body, 'Each listing (people, with total times)');
+    const ids = Object.keys(a.listings || {});
+    if (!ids.length) {
+      const none = document.createElement('p'); none.className = 'analytics-note'; none.textContent = 'No listing activity in this period.'; body.appendChild(none);
+    } else {
+      const wrap = document.createElement('div'); wrap.className = 'analytics-table-wrap';
+      const table = document.createElement('table'); table.className = 'analytics-table analytics-listings';
+      const head = document.createElement('tr');
+      ['Listing', ...LISTING_COLUMNS.map(c => c[1])].forEach(t => { const th = document.createElement('th'); th.textContent = t; head.appendChild(th); });
+      const thead = document.createElement('thead'); thead.appendChild(head); table.appendChild(thead);
+      const tbody = document.createElement('tbody');
+      const people = (l, k) => (l[k] && l[k].people) || 0;
+      ids.sort((x, y) => people(a.listings[y], 'listing_view') - people(a.listings[x], 'listing_view') || people(a.listings[y], 'listing_click') - people(a.listings[x], 'listing_click'))
+        .forEach(id => {
+          const l = a.listings[id];
+          const art = artworks.find(w => String(w.id) === id);
+          const tr = document.createElement('tr');
+          const name = document.createElement('td');
+          name.textContent = art ? art.title : 'Removed listing';
+          tr.appendChild(name);
+          LISTING_COLUMNS.forEach(([key]) => {
+            const td = document.createElement('td');
+            const v = l[key];
+            if (v && v.count) {
+              td.textContent = v.people.toLocaleString();
+              const t = document.createElement('span'); t.className = 'analytics-times'; t.textContent = v.count.toLocaleString(); td.appendChild(t);
+            } else td.textContent = '–';
+            tr.appendChild(td);
+          });
+          tbody.appendChild(tr);
+        });
+      table.appendChild(tbody); wrap.appendChild(table); body.appendChild(wrap);
+    }
+
     const note = document.createElement('p'); note.className = 'analytics-note';
-    note.textContent = 'Running totals since tracking began. Counts are events, not unique visitors, and your own clicks while signed in as admin are not counted.';
+    note.textContent = 'People are counted once per step, using an anonymous id kept in their browser, so someone tapping a photo 10 times counts as 1 person. ' +
+      '"Seen" means at least half the card was on screen for a second. Your own visits while signed in are not counted. Dates are Queensland time.';
     body.appendChild(note);
+
+    const t = data.totals || {};
+    if (Object.values(t).some(Number)) {
+      const old = document.createElement('p'); old.className = 'analytics-note';
+      old.textContent = 'Older running totals (counted before this dashboard, every event, not people): photo taps ' + (t.listing_click || 0) +
+        ', sizes ' + (t.size_select || 0) + ', added to cart ' + (t.add_to_cart || 0) + ', checkouts ' + (t.checkout_start || 0) +
+        ', postage quotes ' + (t.shipping_calc || 0) + ', purchases ' + (t.purchase_confirmed || 0) + '.';
+      body.appendChild(old);
+    }
   } catch (e) {
-    body.innerHTML = '';
-    const err = document.createElement('p'); err.className = 'analytics-note'; err.textContent = e.message || 'Could not load analytics.';
-    body.appendChild(err);
+    loading.textContent = e.message || 'Could not load analytics.';
   }
 }
 function closeAnalyticsPanel() { el('analytics-overlay').classList.remove('open'); }
@@ -2262,6 +2511,16 @@ function renderAusPostServices(data, resultEl, isIntl, countryName, postcode, it
       label.appendChild(radio); label.appendChild(nameSpan); label.appendChild(detailsSpan);
       servicesWrap.appendChild(label);
     });
+
+    // Tick the first option (Parcel Post, or Standard overseas: postage.js
+    // lists the standard service first) so buyers needn't choose to pay.
+    const firstRadio = servicesWrap.querySelector('.postage-radio');
+    if (firstRadio) {
+      firstRadio.checked = true;
+      const s0 = data.services[0];
+      selectedPostage = { name: s0.name, price: s0.price, quoteId: s0.quoteId };
+      updateOrderSummary();
+    }
 
     const disclaimer = document.createElement('p'); disclaimer.className = 'postage-disclaimer';
     disclaimer.textContent = isIntl
@@ -2638,7 +2897,7 @@ function scheduleNewsletterPopup() {
   setTimeout(() => {
     // Don't interrupt if the visitor already has another modal open
     const anyModalOpen = [
-      'checkout-modal', 'login-overlay', 'add-panel',
+      'checkout-modal', 'cart-panel', 'login-overlay', 'add-panel',
       'orders-panel', 'confirm-overlay', 'lightbox-overlay',
     ].some(id => {
       const elToCheck = el(id);
@@ -2819,38 +3078,42 @@ function validEmail(str)    { return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(str); }
 
 function validateForm() {
   const { code: countryCode } = getSelectedCountry();
+  // Every problem at once: each bad field is outlined, the message lists
+  // them, and the first one is scrolled into view.
+  document.querySelectorAll('#checkout-body .field-invalid').forEach(n => n.classList.remove('field-invalid'));
+  const problems = [];   // [fieldId, plain label, specific message]
+  const need = (id, label, ok, msg) => { if (!ok) problems.push([id, label, msg || 'Please enter your ' + label + '.']); };
 
-  const textFields = [
-    ['first-name', 'First name'], ['last-name', 'Last name'],
-    ['address', 'Street address'], ['city', 'City'],
-  ];
-  for (var i = 0; i < textFields.length; i++) {
-    var id = textFields[i][0]; var label = textFields[i][1];
-    const val = fieldVal(id);
-    if (!val) { showPaymentError('Please enter your ' + label + '.'); return null; }
-    if (hasHtml(val)) { showPaymentError(label + ' must not contain HTML characters.'); return null; }
-  }
-
-  // State is optional for international addresses (many countries don't use
-  // the concept the same way Australia does) but still checked for HTML if filled.
+  [['first-name', 'first name'], ['last-name', 'last name'], ['address', 'street address'], ['city', 'city']].forEach(([id, label]) => {
+    const v = fieldVal(id);
+    need(id, label, !!v);
+    if (v && hasHtml(v)) problems.push([id, label, 'Please remove < or > from your ' + label + '.']);
+  });
   const stateVal = fieldVal('state');
-  if (countryCode === 'AU' && !stateVal) { showPaymentError('Please enter your state.'); return null; }
-  if (stateVal && hasHtml(stateVal)) { showPaymentError('State must not contain HTML characters.'); return null; }
-
+  need('state', 'state', countryCode !== 'AU' || !!stateVal);
+  if (stateVal && hasHtml(stateVal)) problems.push(['state', 'state', 'Please remove < or > from your state.']);
   const email = fieldVal('email');
-  if (!email) { showPaymentError('Please enter your email address.'); return null; }
-  if (hasHtml(email) || !validEmail(email)) { showPaymentError('Please enter a valid email address.'); return null; }
+  need('email', 'email address', !!email && !hasHtml(email) && validEmail(email), 'Please enter a valid email address.');
   const phone = fieldVal('phone');
-  if (phone && !validPhone(phone)) { showPaymentError('Please enter a valid phone number (digits, spaces, + and - only).'); return null; }
-
+  if (phone && !validPhone(phone)) problems.push(['phone', 'phone number', 'Please enter a valid phone number (digits, spaces, + and - only).']);
   const postcode = fieldVal('postcode');
-  if (!postcode) { showPaymentError('Please enter your postcode.'); return null; }
-  if (hasHtml(postcode)) { showPaymentError('Postcode must not contain HTML characters.'); return null; }
-  if (!validPostcode(postcode, countryCode)) { showPaymentError('Please enter a valid postcode for the selected country.'); return null; }
+  need('postcode', 'postcode', !!postcode && !hasHtml(postcode) && validPostcode(postcode, countryCode),
+       postcode ? 'Please enter a valid postcode for the selected country.' : 'Please enter your postcode.');
+
+  if (problems.length) {
+    problems.forEach(([id]) => { const f = el(id); if (f) f.classList.add('field-invalid'); });
+    showPaymentError(problems.length === 1
+      ? problems[0][2]
+      : 'Please check: ' + problems.map(p => p[1]).join(', ') + '.');
+    const first = el(problems[0][0]);
+    // Name or email problems live on step 1.
+    if (first && first.closest('#checkout-step-1') && el('checkout-step-1').classList.contains('hidden')) showCheckoutStep(1);
+    if (first) { first.scrollIntoView({ behavior: 'smooth', block: 'center' }); first.focus({ preventScroll: true }); }
+    return null;
+  }
 
   const countrySelect = el('country');
   const countryName   = countrySelect ? countrySelect.options[countrySelect.selectedIndex].text : 'Australia';
-
   return {
     firstName: fieldVal('first-name'), lastName: fieldVal('last-name'),
     email, phone, address: fieldVal('address'), city: fieldVal('city'),
@@ -2942,11 +3205,14 @@ async function processPayment(sourceId, fields) {
         countryCode, // ISO2 — required whenever the cart contains a Gelato item
         items: cart.map(a => ({ id: a.id })),
         postageQuoteIds,
+        checkoutId: checkoutState().id,
+        visitorId: typeof window.abartVisitorId === 'function' ? window.abartVisitorId() : undefined,
       }),
     });
     if (squareCard && squareCard.clear) await squareCard.clear();
     await loadArtworks();
     cart = []; saveCart(); selectedPostage = null; selectedGelatoPostage = null;
+    clearCheckoutState();   // next purchase starts a fresh checkout
     updateCartUI(); showSuccess(data.orderId);
   } catch (e) {
     const msg = isSafeServerMessage(e.message)
@@ -2975,7 +3241,9 @@ function safeCardError(code) {
 function isSafeServerMessage(msg) {
   if (!msg || typeof msg !== 'string') return false;
   return ['Too many payment attempts', 'already sold', 'Invalid or incomplete form data',
-          'An unexpected error occurred', 'Payment could not be processed', 'Invalid postage']
+          'An unexpected error occurred', 'Payment could not be processed', 'Invalid postage',
+          'card type isn', 'card was declined', 'enough funds', 'security code', 'card has expired',
+          'billing postcode']
     .some(function(s) { return msg.indexOf(s) !== -1; });
 }
 
@@ -3040,6 +3308,11 @@ document.addEventListener('DOMContentLoaded', function() {
   wire('cart-close-btn',         'click', closeCart);
   wire('checkout-btn',           'click', openCheckout);
   wire('checkout-close-btn',     'click', closeCheckout);
+  wire('checkout-continue-btn',  'click', continueCheckout);
+  ['first-name', 'last-name', 'email', 'phone', 'address', 'city', 'state', 'postcode'].forEach(function(id) { wire(id, 'input', function() { el(id).classList.remove('field-invalid'); }); });
+  ['first-name', 'last-name', 'email'].forEach(function(id) { wire(id, 'keydown', function(e) { if (e.key === 'Enter' && !el('checkout-step-1').classList.contains('hidden')) { e.preventDefault(); continueCheckout(); } }); });
+  ['phone', 'address', 'city', 'state', 'postcode'].forEach(function(id) { wire(id, 'input', scheduleAddressCapture); });
+  wire('country', 'change', scheduleAddressCapture);
   wire('pay-btn',                'click', handlePayment);
   ['postcode', 'first-name', 'last-name', 'address', 'city', 'state'].forEach(function(id) { wire(id, 'input', scheduleAutoPostage); });
   wire('postcode',               'keydown', function(e) { if (e.key === 'Enter') { e.preventDefault(); calculatePostage(); } });

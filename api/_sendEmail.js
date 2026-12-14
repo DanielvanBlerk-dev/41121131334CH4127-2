@@ -278,7 +278,7 @@ export async function sendContactEmail({ name, email, enquiry, country, message 
  * @param {string} opts.name  - visitor's name
  * @param {string} opts.email - visitor's email
  */
-export async function sendNewsletterSignupEmail({ name, email }) {
+export async function sendNewsletterSignupEmail({ name, email, source = 'popup' }) {
   const adminEmail = process.env.ADMIN_EMAIL || 'michael.p.vanblerk@gmail.com';
 
   const html = `
@@ -314,7 +314,7 @@ export async function sendNewsletterSignupEmail({ name, email }) {
       </table>
 
       <p style="margin:0;font-size:11px;color:#7a7368;line-height:1.7;">
-        This visitor asked to join your mailing list via the pop-up on your website.
+        This visitor asked to join your mailing list ${source === 'checkout' ? 'by ticking the box at checkout' : 'via the pop-up on your website'}.
         Add them to your mailing list tool of choice, or reply directly to
         <a href="mailto:${email}" style="color:#b8965a;">${email}</a>.
       </p>
