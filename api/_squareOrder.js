@@ -171,3 +171,58 @@ export async function cancelSquareOrder(orderId, version, locationId) {
     console.warn('Square order cancel failed:', err.message);
   }
 }
+
+/**
+ * Admin "Check Square" (paintings.js GET ?action=square-check). Read-only:
+ * nothing is created in Square.
+ *   1. The location the site charges to exists, is active, and uses AUD.
+ *   2. The site's key can search the Customer directory.
+ *   3. Square accepts a sample itemised order (CalculateOrder works the
+ *      totals out without saving anything), and its total equals what the
+ *      site would charge. A difference, usually tax Square adds, is the
+ *      main reason a real sale would fall back to "Custom amount".
+ * Returns [{ check, ok, detail }].
+ */
+export async function runSquareCheck({ locationId, sampleItem }) {
+  const results = [];
+  const add = (check, ok, detail) => results.push({ check, ok, detail });
+
+  try {
+    const { ok, data } = await square(`/locations/${locationId}`, { method: 'GET' });
+    const loc = data.location;
+    if (!ok || !loc) add('Square location', false, `Square refused: ${squareErr(data)}`);
+    else add('Square location', loc.status === 'ACTIVE' && loc.currency === 'AUD',
+      `${loc.name || 'Location'}: ${loc.status}, ${loc.currency}, ${loc.country}`);
+  } catch (err) { add('Square location', false, err.message); }
+
+  try {
+    const { ok, data } = await square('/customers/search', {
+      body: { limit: 1, query: { filter: { email_address: { exact: 'square-check@airliebeachart.com' } } } },
+    });
+    add('Customer directory', ok, ok ? 'The site can look up customers.' : `Square refused: ${squareErr(data)}`);
+  } catch (err) { add('Customer directory', false, err.message); }
+
+  try {
+    const postage = { name: 'Parcel Post', price: 11.7 };
+    const expected = Math.round(sampleItem.price * 100) + Math.round(postage.price * 100);
+    const { order } = buildOrderBody({
+      orderNumber: makeOrderNumber(), locationId, currency: 'AUD',
+      items: [sampleItem], postageLines: [postage],
+      buyer: { firstName: 'Square', lastName: 'Check', email: 'square-check@airliebeachart.com', phone: '0400000000',
+               address: '1 Test St', city: 'Airlie Beach', state: 'QLD', postcode: '4802', countryCode: 'AU' },
+    });
+    const { ok, data } = await square('/orders/calculate', { body: { order } });
+    if (!ok) add('Itemised order', false, `Square refused the sample order: ${squareErr(data)}`);
+    else {
+      const total = data.order.total_money && data.order.total_money.amount;
+      const tax = (data.order.total_tax_money && data.order.total_tax_money.amount) || 0;
+      add('Itemised order', total === expected,
+        total === expected
+          ? `Sample order (${sampleItem.title} + Parcel Post) totals AUD $${(total / 100).toFixed(2)}, matching the charge.`
+          : `Square's total AUD $${(total / 100).toFixed(2)} differs from the charge AUD $${(expected / 100).toFixed(2)}` +
+            (tax ? ` (Square added $${(tax / 100).toFixed(2)} tax)` : '') + '. Sales would show as "Custom amount".');
+    }
+  } catch (err) { add('Itemised order', false, err.message); }
+
+  return results;
+}

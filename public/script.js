@@ -1838,6 +1838,30 @@ function closeCheckout() {
 }
 
 /* ─── ORDERS PANEL ────────────────────────────────────────────────────────── */
+/* Admin "Check Square connection": read-only checks that the site can create
+   itemised Square orders (api/_squareOrder.js runSquareCheck). */
+async function runSquareCheckFromPanel() {
+  const btn = el('square-check-btn'), out = el('square-check-results');
+  btn.disabled = true; btn.textContent = 'Checking…'; out.innerHTML = '';
+  try {
+    const data = await apiFetch('/api/paintings?action=square-check');
+    (data.results || []).forEach(r => {
+      const row = document.createElement('p'); row.className = 'square-check-row ' + (r.ok ? 'pass' : 'fail');
+      const mark = document.createElement('strong'); mark.textContent = (r.ok ? '\u2713 ' : '\u2717 ') + r.check + ': ';
+      row.appendChild(mark); row.appendChild(document.createTextNode(r.detail || ''));
+      out.appendChild(row);
+    });
+    const note = document.createElement('p'); note.className = 'square-check-row';
+    note.textContent = 'Nothing is created in Square by this check.';
+    out.appendChild(note);
+  } catch (e) {
+    const row = document.createElement('p'); row.className = 'square-check-row fail';
+    row.textContent = e.message || 'Could not run the check.'; out.appendChild(row);
+  } finally {
+    btn.disabled = false; btn.textContent = 'Check Square connection';
+  }
+}
+
 async function openOrders() {
   el('orders-panel').classList.add('open');
   document.body.style.overflow = 'hidden';
@@ -3389,6 +3413,7 @@ document.addEventListener('DOMContentLoaded', function() {
   wire('admin-add-btn',          'click', openAddPanel);
   wire('admin-logout-btn',       'click', adminLogout);
   wire('orders-close-btn',       'click', closeOrders);
+  wire('square-check-btn',       'click', runSquareCheckFromPanel);
   wire('admin-analytics-btn', 'click', openAnalyticsPanel);
   wire('analytics-close-btn', 'click', closeAnalyticsPanel);
   wire('admin-image-settings-btn', 'click', openImageSettingsPanel);

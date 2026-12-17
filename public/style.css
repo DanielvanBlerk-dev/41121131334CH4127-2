@@ -961,6 +961,11 @@ footer {
 .orders-panel-head .close-btn { color: rgba(255,255,255,0.6); }
 .orders-panel-head .close-btn:hover { color: #fff; }
 .orders-panel-body { flex: 1; overflow-y: auto; padding: 1.5rem 2rem; }
+.square-check { padding: 1rem 2rem 0; }
+.square-check-results { margin-top: 8px; }
+.square-check-row { font-size: 11px; line-height: 1.6; margin: 0 0 6px; color: var(--muted); }
+.square-check-row.pass strong { color: #3d7a4d; }
+.square-check-row.fail { color: #c0392b; }
 .orders-loading {
   text-align: center; padding: 4rem 0;
   color: var(--muted); font-size: 12px; letter-spacing: 0.1em;

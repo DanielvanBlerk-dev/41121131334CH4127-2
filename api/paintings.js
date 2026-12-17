@@ -10,6 +10,7 @@ import { getImageSettings, saveImageSettings, validateImageSettings } from './_i
 import { compressImage, compressToVariants } from './_imageCompress.js';
 import { getBanner, saveBanner, validateBanner } from './_banner.js';
 import { getRule, saveRule, validateRule } from './_freeShipping.js';
+import { runSquareCheck } from './_squareOrder.js';
 
 const redis = new Redis({
   url:   process.env.UPSTASH_REDIS_REST_URL,
@@ -420,6 +421,14 @@ export default async function handler(req, res) {
       // Site banner editor — returns the saved banner even when switched off.
       if (req.query?.action === 'banner') {
         return res.status(200).json({ success: true, banner: await getBanner() });
+      }
+
+      // Admin "Check Square": read-only checks of the Square setup.
+      if (req.query?.action === 'square-check') {
+        const artworks = (await redis.get('artworks')) || [];
+        const sample = artworks.find(a => !a.sold && !a.oversized && a.source !== 'gelato') || { title: 'Sample print', price: 75, source: 'original-print' };
+        const results = await runSquareCheck({ locationId: process.env.SQUARE_LOCATION_ID, sampleItem: sample });
+        return res.status(200).json({ success: true, results });
       }
 
       // Free-shipping offer editor — the saved rule, even when switched off.

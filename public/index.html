@@ -140,12 +140,12 @@
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300;1,400&family=DM+Mono:wght@300;400&display=swap" rel="stylesheet">
 
   <!-- ── STYLES ─────────────────────────────────────────────────────────── -->
-  <link rel="stylesheet" href="style.css?v=37">
+  <link rel="stylesheet" href="style.css?v=38">
 
   <!-- ── SQUARE + APP SCRIPTS ──────────────────────────────────────────── -->
   <script src="https://web.squarecdn.com/v1/square.js" defer></script>
   <script src="square-config.js?v=6" defer></script>
-  <script src="script.js?v=39" defer></script>
+  <script src="script.js?v=40" defer></script>
   <script src="nav.js?v=5" defer></script>
 
   <script>
@@ -1271,6 +1271,11 @@
     <div class="orders-panel-head">
       <h2 class="orders-panel-title">Order History</h2>
       <button class="close-btn" id="orders-close-btn" aria-label="Close orders">&#x2715;</button>
+    </div>
+    <!-- Read-only check of the Square setup (paintings.js ?action=square-check). -->
+    <div class="square-check">
+      <button type="button" class="admin-ctrl-btn" id="square-check-btn">Check Square connection</button>
+      <div class="square-check-results" id="square-check-results"></div>
     </div>
     <div class="orders-panel-body" id="orders-panel-body">
       <div class="orders-loading" id="orders-loading">Loading orders…</div>
