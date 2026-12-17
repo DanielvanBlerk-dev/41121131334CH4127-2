@@ -88,6 +88,16 @@ Upstash QStash callback 90 minutes later (`/api/track?abandon=<id>`, signature-c
 checkout wasn't paid or touched since, Michael is emailed the details. Needs `QSTASH_TOKEN`,
 `QSTASH_CURRENT_SIGNING_KEY` and `QSTASH_NEXT_SIGNING_KEY` (optional `QSTASH_URL`) in Vercel.
 
+**Square orders:** before charging, `create-payment.js` uses `api/_squareOrder.js` to find or
+create the buyer in Square's Customer directory and create an itemised Square order (one line
+per artwork, postage as its own line, a shipment fulfilment with the delivery details, and the
+website order number `ABA-YYMMDD-NNNN` as reference). The payment is linked to it. If Square
+refuses the customer or order, or the order total doesn't match the charge, the payment goes
+ahead without it.
+
+**Afterpay:** a third wallet button (Square Web Payments SDK `afterpayClearpay`) with its own
+payment request, shown only for totals of AUD $1 to $2,000.
+
 **Analytics:** `nav.js` sends batched events with an anonymous visitor id (localStorage) and
 the visit's traffic source; `api/_analytics.js` stores them per Queensland day, per listing and
 per person (HyperLogLog), and the admin **Analytics** panel shows any date range.

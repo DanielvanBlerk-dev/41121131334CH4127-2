@@ -140,12 +140,12 @@
   <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,300;0,400;0,600;1,300;1,400&family=DM+Mono:wght@300;400&display=swap" rel="stylesheet">
 
   <!-- ── STYLES ─────────────────────────────────────────────────────────── -->
-  <link rel="stylesheet" href="style.css?v=36">
+  <link rel="stylesheet" href="style.css?v=37">
 
   <!-- ── SQUARE + APP SCRIPTS ──────────────────────────────────────────── -->
   <script src="https://web.squarecdn.com/v1/square.js" defer></script>
   <script src="square-config.js?v=6" defer></script>
-  <script src="script.js?v=38" defer></script>
+  <script src="script.js?v=39" defer></script>
   <script src="nav.js?v=5" defer></script>
 
   <script>
@@ -741,6 +741,10 @@
           <div class="wallet-pay-section hidden" id="wallet-pay-section">
             <button type="button" class="apple-pay-button hidden" id="apple-pay-button" aria-label="Pay with Apple Pay"></button>
             <div class="google-pay-button hidden" id="google-pay-button"></div>
+            <!-- Afterpay (Square Web Payments SDK). Only offered for totals of
+                 AUD $1 to $2,000; outside that the note shows instead. -->
+            <div class="afterpay-button hidden" id="afterpay-button"></div>
+            <p class="afterpay-note hidden" id="afterpay-note">Afterpay is available on orders from $1 to $2,000.</p>
             <p class="wallet-divider"><span>or pay by card</span></p>
           </div>
           <div id="card-container"></div>

@@ -458,6 +458,10 @@ nav {
   border: none; border-radius: 4px; padding: 0;
 }
 .google-pay-button { width: 100%; height: 48px; margin-bottom: 10px; position: relative; }
+/* Afterpay's own button sizes itself (don't force its size); just space it. */
+.afterpay-button { width: 100%; min-height: 48px; margin-bottom: 10px; }
+.afterpay-button.hidden, .afterpay-note.hidden { display: none; }
+.afterpay-note { font-size: 11px; color: var(--muted); margin: 0 0 10px; }
 .wallet-divider {
   display: flex; align-items: center; gap: 12px; margin: 14px 0 4px;
   font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted);

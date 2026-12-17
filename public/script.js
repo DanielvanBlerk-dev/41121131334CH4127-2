@@ -2347,7 +2347,7 @@ async function renderOrders() {
     orders.forEach(order => {
       const card = document.createElement('div'); card.className = 'order-card';
       const head = document.createElement('div'); head.className = 'order-card-head';
-      const idEl = document.createElement('span'); idEl.className = 'order-card-id'; idEl.textContent = 'Order ' + order.orderId;
+      const idEl = document.createElement('span'); idEl.className = 'order-card-id'; idEl.textContent = 'Order ' + (order.orderNumber || order.orderId);
       const dateEl = document.createElement('span'); dateEl.className = 'order-card-date';
       dateEl.textContent = order.ts
         ? new Date(order.ts).toLocaleString('en-AU', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
@@ -2972,6 +2972,11 @@ async function initSquare() {
 let walletPaymentRequest = null;
 let walletApplePay       = null;
 let walletGooglePay      = null;
+// Afterpay has its own payment request: it must ask for a delivery contact,
+// which Apple Pay and Google Pay shouldn't.
+let afterpayPaymentRequest = null;
+let walletAfterpay         = null;
+const AFTERPAY_MIN = 1, AFTERPAY_MAX = 2000;   // AUD, Square's limits for Australia
 const WALLET_LABEL = 'Airlie Beach Art';
 
 /** Artwork total plus whichever postage quotes are selected (same maths as buildOrderSummary). */
@@ -2985,10 +2990,31 @@ function getGrandTotal() {
 
 /** Keeps the amount shown on the Apple Pay / Google Pay sheet in step with the order total. */
 function syncWalletTotal() {
-  if (!walletPaymentRequest) return;
-  try {
-    walletPaymentRequest.update({ total: { amount: getGrandTotal().toFixed(2), label: WALLET_LABEL } });
-  } catch (e) { console.warn('Wallet total update failed:', e); }
+  if (walletPaymentRequest) {
+    try {
+      walletPaymentRequest.update({ total: { amount: getGrandTotal().toFixed(2), label: WALLET_LABEL } });
+    } catch (e) { console.warn('Wallet total update failed:', e); }
+  }
+  syncAfterpay();
+}
+
+/** The total to give Afterpay, kept inside its range (the button is hidden outside it). */
+function afterpayAmount() {
+  return Math.min(Math.max(getGrandTotal(), AFTERPAY_MIN), AFTERPAY_MAX).toFixed(2);
+}
+
+/** Shows the Afterpay button only when the real total is within $1 to $2,000. */
+function syncAfterpay() {
+  const btn = el('afterpay-button'), note = el('afterpay-note');
+  if (!btn || !note) return;
+  const total = getGrandTotal();
+  const inRange = total >= AFTERPAY_MIN && total <= AFTERPAY_MAX;
+  btn.classList.toggle('hidden', !walletAfterpay || !inRange);
+  note.classList.toggle('hidden', !walletAfterpay || inRange);
+  if (afterpayPaymentRequest && inRange) {
+    try { afterpayPaymentRequest.update({ total: { amount: total.toFixed(2), label: WALLET_LABEL } }); }
+    catch (e) { console.warn('Afterpay total update failed:', e); }
+  }
 }
 
 /**
@@ -3023,6 +3049,34 @@ async function initWallets() {
     box.addEventListener('click', e => handleWalletPayment(e, walletGooglePay), true);
     anyWallet = true;
   } catch (e) { walletGooglePay = null; console.info('Google Pay not available:', e && e.message); }
+
+  // Afterpay. Square only creates it for an eligible seller and a total
+  // inside Afterpay's range, so start from a total that's always in range
+  // and show or hide the button by the real total in syncWalletTotal().
+  try {
+    afterpayPaymentRequest = squarePayments.paymentRequest({
+      countryCode:  'AU',
+      currencyCode: 'AUD',
+      total: { amount: afterpayAmount(), label: WALLET_LABEL },
+      requestShippingContact: true,
+    });
+    // Afterpay asks for a delivery option. Postage is already chosen and in
+    // the total, so offer exactly that, at no extra cost.
+    afterpayPaymentRequest.addEventListener('afterpay_shippingaddresschanged', () => ({
+      shippingOptions: [{
+        id: 'site-postage',
+        label: 'Postage as chosen at checkout (included)',
+        amount: '0.00',
+        taxLineItems: [{ label: 'Tax', amount: '0.00' }],
+        total: { amount: afterpayAmount(), label: WALLET_LABEL },
+      }],
+    }));
+    afterpayPaymentRequest.addEventListener('afterpay_shippingoptionchanged', () => {});
+    walletAfterpay = await squarePayments.afterpayClearpay(afterpayPaymentRequest);
+    await walletAfterpay.attach('#afterpay-button');
+    el('afterpay-button').addEventListener('click', e => handleWalletPayment(e, walletAfterpay), true);
+    anyWallet = true;
+  } catch (e) { walletAfterpay = null; afterpayPaymentRequest = null; console.info('Afterpay not available:', e && e.message); }
 
   if (anyWallet) el('wallet-pay-section').classList.remove('hidden');
   syncWalletTotal();
@@ -3213,7 +3267,7 @@ async function processPayment(sourceId, fields) {
     await loadArtworks();
     cart = []; saveCart(); selectedPostage = null; selectedGelatoPostage = null;
     clearCheckoutState();   // next purchase starts a fresh checkout
-    updateCartUI(); showSuccess(data.orderId);
+    updateCartUI(); showSuccess(data.orderNumber || data.orderId);
   } catch (e) {
     const msg = isSafeServerMessage(e.message)
       ? e.message
@@ -3259,6 +3313,10 @@ function resetShop() {
   // Drop the wallet objects and their button listeners; initWallets() rebuilds
   // them the next time checkout opens.
   walletPaymentRequest = null; walletApplePay = null; walletGooglePay = null;
+  afterpayPaymentRequest = null; walletAfterpay = null;
+  const afterpayBtn = el('afterpay-button');
+  if (afterpayBtn) { const fresh = afterpayBtn.cloneNode(false); fresh.classList.add('hidden'); afterpayBtn.replaceWith(fresh); }
+  const afterpayNote = el('afterpay-note'); if (afterpayNote) afterpayNote.classList.add('hidden');
   const appleBtn = el('apple-pay-button');
   if (appleBtn) { const fresh = appleBtn.cloneNode(true); fresh.classList.add('hidden'); appleBtn.replaceWith(fresh); }
   const googleBtn = el('google-pay-button');

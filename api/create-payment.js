@@ -8,6 +8,7 @@ import { sendEmail, sendPurchaseNotification } from './_sendEmail.js';
 import { getRule, ruleQualifies } from './_freeShipping.js';
 import { markCheckoutPaid } from './_checkoutCapture.js';
 import { recordPurchase } from './_analytics.js';
+import { makeOrderNumber, findOrCreateCustomer, createSquareOrder, cancelSquareOrder } from './_squareOrder.js';
  
 const redis = new Redis({
   url:   process.env.UPSTASH_REDIS_REST_URL,
@@ -507,8 +508,29 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: 'Invalid order total' });
   }
  
+  // ── Itemised Square order (_squareOrder.js) ───────────────────────────
+  // Website order number, Square customer and an order with each artwork,
+  // postage and the delivery details. All best effort: if any of it fails,
+  // the payment below goes ahead on its own, as before.
+  const orderNumber = makeOrderNumber();
+  const buyer = { firstName, lastName, email, phone: phone || '', address, city, state, postcode, countryCode: normalisedCountryCode };
+  const squareCustomerId = await findOrCreateCustomer(buyer);
+  const postageLines = usableQuotes.map(q => ({ name: q.name, price: q.price }));
+  if (freeShippingIds.size > 0) postageLines.push({ name: freeShippingIds.size === items.length ? 'Free shipping' : `Free shipping on ${freeShippingIds.size} item${freeShippingIds.size === 1 ? '' : 's'}`, price: 0 });
+  const squareOrder = await createSquareOrder({
+    orderNumber, locationId, currency,
+    items: items.map(i => artworksById.get(Number(i.id))).filter(Boolean),
+    postageLines, buyer, customerId: squareCustomerId,
+  }, expectedAmountCents);
+
   // ── Charge via Square ─────────────────────────────────────────────────
   try {
+    const shippingAddress = {
+      address_line_1: address, locality: city, postal_code: postcode,
+      ...(state ? { administrative_district_level_1: state } : {}),
+      ...(normalisedCountryCode ? { country: normalisedCountryCode } : {}),
+      first_name: firstName, last_name: lastName,
+    };
     const squareRes = await fetch('https://connect.squareup.com/v2/payments', {
       method: 'POST',
       headers: {
@@ -522,12 +544,19 @@ export default async function handler(req, res) {
         amount_money:        { amount: expectedAmountCents, currency },
         location_id:         locationId,
         buyer_email_address: email,
+        reference_id:        orderNumber,
+        note:                `Website order ${orderNumber}`,
+        shipping_address:    shippingAddress,
+        ...(squareOrder ? { order_id: squareOrder.id } : {}),
+        ...(squareCustomerId ? { customer_id: squareCustomerId } : {}),
       }),
     });
  
     const data = await squareRes.json();
  
     if (!squareRes.ok) {
+      // Don't leave an unpaid order behind in Square.
+      if (squareOrder) await cancelSquareOrder(squareOrder.id, squareOrder.version, locationId);
       await recordFailedAttempt(ip, 'payment');
       console.error('Square payment error:', JSON.stringify(data));
       await auditLog({
@@ -594,6 +623,8 @@ export default async function handler(req, res) {
     // Retained for 90 days. Accessible via GET /api/get-orders (admin only).
     const orderRecord = {
       orderId,
+      orderNumber,
+      squareOrderId: squareOrder ? squareOrder.id : null,
       ts:           new Date().toISOString(),
       grandTotal:   expectedAmountCents / 100,
       artworkTotal: expectedArtworkCents / 100,
@@ -643,6 +674,7 @@ export default async function handler(req, res) {
     try {
       await sendPurchaseNotification({
         orderId,
+        orderNumber,
         items:        purchasedItems.map(a => ({ title: a.title, price: a.price })),
         artworkTotal: expectedArtworkCents / 100,
         postageName,
@@ -699,7 +731,7 @@ export default async function handler(req, res) {
       }
     }
 
-    return res.status(200).json({ success: true, orderId });
+    return res.status(200).json({ success: true, orderId, orderNumber });
  
   } catch (err) {
     console.error('create-payment unexpected error:', err);

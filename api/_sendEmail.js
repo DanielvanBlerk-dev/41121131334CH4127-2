@@ -74,6 +74,7 @@ export async function sendEmail({ to, subject, html }) {
  */
 export async function sendPurchaseNotification({
   orderId,
+  orderNumber = '',
   items,
   artworkTotal,
   postageName,
@@ -107,7 +108,7 @@ export async function sendPurchaseNotification({
         Airlie Beach Art
       </p>
       <p style="margin:6px 0 0;font-size:11px;color:#b8965a;letter-spacing:0.15em;text-transform:uppercase;">
-        New Purchase — Order ${orderId}
+        New Purchase — Order ${orderNumber || orderId}
       </p>
     </div>
 
@@ -161,7 +162,7 @@ export async function sendPurchaseNotification({
       <!-- Payment confirmed -->
       <div style="background:#f0f7f0;border:1px solid #c8dfc8;padding:12px 16px;margin-bottom:24px;">
         <p style="margin:0;font-size:12px;color:#2d5a27;">
-          &#10003; Payment confirmed by Square. Order ID: <strong>${orderId}</strong>
+          &#10003; Payment confirmed by Square. ${orderNumber ? `Website order <strong>${orderNumber}</strong> (search this in Square) · ` : ''}Square payment ID: <strong>${orderId}</strong>
         </p>
       </div>
 
